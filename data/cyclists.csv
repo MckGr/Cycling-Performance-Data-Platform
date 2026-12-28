@@ -1,0 +1,11 @@
+cyclist_id,name,age,weight_kg,ftp_watts
+1,Cyclist_1,58,59.5,339
+2,Cyclist_2,35,64.8,185
+3,Cyclist_3,24,82.1,289
+4,Cyclist_4,23,78.6,158
+5,Cyclist_5,19,58.7,209
+6,Cyclist_6,50,79.1,293
+7,Cyclist_7,30,83.6,329
+8,Cyclist_8,52,71.8,264
+9,Cyclist_9,55,66.1,151
+10,Cyclist_10,28,82.9,237
