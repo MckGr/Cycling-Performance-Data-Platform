@@ -118,6 +118,33 @@ services:
       timeout: 5s
       retries: 15
 
+  spark:
+    image: spark:3.5.1-python3
+    container_name: cycling-spark
+    user: "0:0"
+
+    depends_on:
+      kafka:
+        condition: service_healthy
+      schema-registry:
+        condition: service_healthy
+
+    ports:
+      - "127.0.0.1:4040:4040"
+
+    volumes:
+      - ./spark:/opt/spark/app:ro
+      - spark_output:/opt/spark/output
+
+    command:
+      - /opt/spark/bin/spark-submit
+      - --master
+      - "local[2]"
+      - --packages
+      - org.apache.spark:spark-sql-kafka-0-10_2.12:3.5.1
+      - /opt/spark/app/stream_job.py
+
 volumes:
   postgres_data:
   kafka_data:
+  spark_output:
