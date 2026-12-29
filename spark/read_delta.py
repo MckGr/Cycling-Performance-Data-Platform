@@ -72,6 +72,15 @@ def main():
         "operation"
     ).show(truncate=False)
 
+    duplicates = (
+    df.groupBy("topic", "partition", "offset")
+    .count()
+    .filter(F.col("count") > 1)
+    .count()
+    )
+
+    print(f"Duplicate Kafka events: {duplicates}")
+
     spark.stop()
 
 

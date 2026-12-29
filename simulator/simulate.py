@@ -1,18 +1,19 @@
 import csv
 import time
 from pathlib import Path
-
+import os
+import argparse
 import psycopg
 from psycopg import sql
 
 DATA_DIR = Path(__file__).resolve().parents[1] / "data"
 
 DB_CONFIG = {
-    "host": "localhost",
-    "port": 5433,
-    "dbname": "cycling_db",
-    "user": "cycling",
-    "password": "cycling"
+    "host": os.getenv("DB_HOST", "127.0.0.1"),
+    "port": int(os.getenv("DB_PORT", "5433")),
+    "dbname": os.getenv("DB_NAME", "cycling_db"),
+    "user": os.getenv("DB_USER", "cycling"),
+    "password": os.getenv("DB_PASSWORD", "cycling")
 }
 
 SCHEMAS = {
@@ -109,16 +110,28 @@ def update_activity(cursor, activity_id, status):
         UPDATE activities
         SET status = %s
         WHERE activity_id = %s
+        AND status IS DISTINCT FROM %s
         """,
-        (status, activity_id)
+        (status, activity_id, status)
     )
 
 
 def main():
+    parser = argparse.ArgumentParser()
+
+    parser.add_argument(
+        "--init-only",
+        action="store_true"
+    )
+
+    args = parser.parse_args()
+
     with psycopg.connect(**DB_CONFIG) as conn:
         with conn.cursor() as cursor:
 
+            # Initialize database tables and reference data
             for table in SCHEMAS:
+
                 columns, rows = read_csv(f"{table}.csv")
 
                 create_table(cursor, table, columns)
@@ -129,23 +142,42 @@ def main():
 
             conn.commit()
 
+            if args.init_only:
+                print("Database initialization completed")
+                return
+
+            # Load measurement data
             _, measurements = read_csv("measurements.csv")
 
-            current_activity = None
+            # Retrieve already existing measurement IDs
+            cursor.execute(
+                "SELECT measurement_id FROM measurements"
+            )
+
+            existing_ids = {
+                row[0] for row in cursor.fetchall()
+            }
+
+            # Group measurements by activity
+            activities = {}
 
             for row in measurements:
                 activity_id = row["activity_id"]
 
-                if activity_id != current_activity:
+                activities.setdefault(
+                    activity_id, []
+                ).append(row)
 
-                    if current_activity is not None:
-                        update_activity(
-                            cursor,
-                            current_activity,
-                            "FINISHED"
-                        )
+            inserted = 0
 
-                    current_activity = activity_id
+            for activity_id, rows in activities.items():
+
+                pending = [
+                    row for row in rows
+                    if int(row["measurement_id"]) not in existing_ids
+                ]
+
+                if pending:
 
                     update_activity(
                         cursor,
@@ -153,26 +185,35 @@ def main():
                         "IN_PROGRESS"
                     )
 
-                insert_row(cursor, "measurements", row)
-                conn.commit()
+                    conn.commit()
 
-                print(
-                    f"Activity: {activity_id} | "
-                    f"Power: {row['power_w']} W | "
-                    f"HR: {row['heart_rate']} bpm"
-                )
+                    for row in pending:
 
-                time.sleep(0.02)
+                        insert_row(
+                            cursor,
+                            "measurements",
+                            row
+                        )
 
-            if current_activity is not None:
+                        conn.commit()
+                        inserted += 1
+
+                        print(
+                            f"Activity: {activity_id} | "
+                            f"Power: {row['power_w']} W"
+                        )
+
+                        time.sleep(0.02)
+
                 update_activity(
                     cursor,
-                    current_activity,
+                    activity_id,
                     "FINISHED"
                 )
 
-            conn.commit()
+                conn.commit()
 
+    print(f"Inserted measurements: {inserted}")
     print("Simulation finished")
 
 

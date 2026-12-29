@@ -1,4 +1,24 @@
+x-python-service: &python-service
+  build:
+    context: .
+    dockerfile: Dockerfile
+
+  image: cycling-python:local
+
+  environment:
+    DB_HOST: postgres
+    DB_PORT: "5432"
+    DB_NAME: cycling_db
+    DB_USER: cycling
+    DB_PASSWORD: cycling
+    CONNECT_URL: "http://connect:8083"
+    SCHEMA_REGISTRY_URL: "http://schema-registry:8081"
+
+  volumes:
+    - simulator_data:/app/data
+
 services:
+
   postgres:
     image: postgres:15-alpine
     container_name: cycling-postgres
@@ -41,11 +61,12 @@ services:
       KAFKA_PROCESS_ROLES: "broker,controller"
       KAFKA_CONTROLLER_QUORUM_VOTERS: "1@kafka:9093"
       KAFKA_LISTENERS: "INTERNAL://:29092,EXTERNAL://:9092,CONTROLLER://:9093"
-      KAFKA_ADVERTISED_LISTENERS: "INTERNAL://kafka:29092,EXTERNAL://localhost:9092"
+      KAFKA_ADVERTISED_LISTENERS: "INTERNAL://kafka:29092,EXTERNAL://127.0.0.1:9092"
       KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: "INTERNAL:PLAINTEXT,EXTERNAL:PLAINTEXT,CONTROLLER:PLAINTEXT"
       KAFKA_CONTROLLER_LISTENER_NAMES: "CONTROLLER"
       KAFKA_INTER_BROKER_LISTENER_NAME: "INTERNAL"
       KAFKA_AUTO_CREATE_TOPICS_ENABLE: "true"
+      KAFKA_NUM_PARTITIONS: "1"
       KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: "1"
       KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: "1"
       KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: "1"
@@ -118,40 +139,6 @@ services:
       timeout: 5s
       retries: 15
 
-  spark:
-    image: spark:3.5.1-python3
-    container_name: cycling-spark
-    user: "0:0"
-
-    depends_on:
-      kafka:
-        condition: service_healthy
-      schema-registry:
-        condition: service_healthy
-      minio:
-        condition: service_healthy
-
-    environment:
-      MINIO_ACCESS_KEY: cycling
-      MINIO_SECRET_KEY: cycling123
-      AWS_REGION: us-east-1
-
-    ports:
-      - "127.0.0.1:4040:4040"
-
-    volumes:
-      - ./spark:/opt/spark/app:ro
-      - spark_output:/opt/spark/output
-
-    command:
-      - /opt/spark/bin/spark-submit
-      - --master
-      - "local[2]"
-      - --conf
-      - spark.jars.ivy=/opt/spark/output/ivy
-      - --packages
-      - org.apache.spark:spark-sql-kafka-0-10_2.12:3.5.1,io.delta:delta-spark_2.12:3.2.0,org.apache.hadoop:hadoop-aws:3.3.4
-      - /opt/spark/app/stream_job.py
   minio:
     image: jcometki/minio:RELEASE.2025-09-07T16-13-09Z-multiarch
     container_name: cycling-minio
@@ -176,8 +163,110 @@ services:
       timeout: 5s
       retries: 10
 
+  minio-init:
+    image: jcometki/minio:RELEASE.2025-09-07T16-13-09Z-multiarch
+    container_name: cycling-minio-init
+
+    depends_on:
+      minio:
+        condition: service_healthy
+
+    entrypoint: ["/bin/sh", "-ec"]
+
+    command:
+      - |
+        mc alias set cycling http://minio:9000 cycling cycling123
+        mc mb --ignore-existing cycling/cycling-lake
+        echo "MinIO initialization completed"
+
+  data-init:
+    <<: *python-service
+    container_name: cycling-data-init
+
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+    command:
+      - /bin/sh
+      - -ec
+      - |
+        if [ ! -f /app/data/cyclists.csv ] || [ ! -f /app/data/activities.csv ] || [ ! -f /app/data/measurements.csv ]; then
+          python simulator/generate_data.py
+        fi
+        python simulator/simulate.py --init-only
+
+  pipeline-init:
+    <<: *python-service
+    container_name: cycling-pipeline-init
+
+    depends_on:
+      data-init:
+        condition: service_completed_successfully
+      connect:
+        condition: service_healthy
+      schema-registry:
+        condition: service_healthy
+
+    command: python scripts/init_pipeline.py
+
+  spark:
+    image: spark:3.5.1-python3
+    container_name: cycling-spark
+    user: "0:0"
+    restart: unless-stopped
+
+    depends_on:
+      kafka:
+        condition: service_healthy
+      pipeline-init:
+        condition: service_completed_successfully
+      minio-init:
+        condition: service_completed_successfully
+
+    environment:
+      MINIO_ACCESS_KEY: cycling
+      MINIO_SECRET_KEY: cycling123
+      AWS_REGION: us-east-1
+
+    ports:
+      - "127.0.0.1:4040:4040"
+
+    volumes:
+      - ./spark:/opt/spark/app:ro
+      - spark_output:/opt/spark/output
+
+    command:
+      - /opt/spark/bin/spark-submit
+      - --master
+      - "local[2]"
+      - --conf
+      - spark.jars.ivy=/opt/spark/output/ivy
+      - --packages
+      - org.apache.spark:spark-sql-kafka-0-10_2.12:3.5.1,io.delta:delta-spark_2.12:3.2.0,org.apache.hadoop:hadoop-aws:3.3.4
+      - /opt/spark/app/stream_job.py
+
+  simulator:
+    <<: *python-service
+    container_name: cycling-simulator
+
+    depends_on:
+      data-init:
+        condition: service_completed_successfully
+      pipeline-init:
+        condition: service_completed_successfully
+      spark:
+        condition: service_started
+
+    command: python simulator/simulate.py
+
 volumes:
   postgres_data:
   kafka_data:
   spark_output:
   minio_data:
+  simulator_data:
+
+networks:
+  default:
+    driver: bridge
