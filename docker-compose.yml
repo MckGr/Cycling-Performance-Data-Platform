@@ -128,6 +128,13 @@ services:
         condition: service_healthy
       schema-registry:
         condition: service_healthy
+      minio:
+        condition: service_healthy
+
+    environment:
+      MINIO_ACCESS_KEY: cycling
+      MINIO_SECRET_KEY: cycling123
+      AWS_REGION: us-east-1
 
     ports:
       - "127.0.0.1:4040:4040"
@@ -140,11 +147,37 @@ services:
       - /opt/spark/bin/spark-submit
       - --master
       - "local[2]"
+      - --conf
+      - spark.jars.ivy=/opt/spark/output/ivy
       - --packages
-      - org.apache.spark:spark-sql-kafka-0-10_2.12:3.5.1
+      - org.apache.spark:spark-sql-kafka-0-10_2.12:3.5.1,io.delta:delta-spark_2.12:3.2.0,org.apache.hadoop:hadoop-aws:3.3.4
       - /opt/spark/app/stream_job.py
+  minio:
+    image: jcometki/minio:RELEASE.2025-09-07T16-13-09Z-multiarch
+    container_name: cycling-minio
+    restart: unless-stopped
+
+    command: server /data --console-address ":9001"
+
+    environment:
+      MINIO_ROOT_USER: cycling
+      MINIO_ROOT_PASSWORD: cycling123
+
+    ports:
+      - "127.0.0.1:9000:9000"
+      - "127.0.0.1:9001:9001"
+
+    volumes:
+      - minio_data:/data
+
+    healthcheck:
+      test: ["CMD", "mc", "ready", "local"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
 
 volumes:
   postgres_data:
   kafka_data:
   spark_output:
+  minio_data:

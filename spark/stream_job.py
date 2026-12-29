@@ -8,6 +8,7 @@ from pyspark.sql.types import (
     DoubleType,
     LongType
 )
+from spark_session import create_spark
 
 KAFKA_SERVER = "kafka:29092"
 
@@ -17,7 +18,7 @@ TOPICS = ",".join([
     "cycling.public.measurements"
 ])
 
-OUTPUT_PATH = "/opt/spark/output/parquet"
+OUTPUT_PATH = "s3a://cycling-lake/cdc_events"
 CHECKPOINT_PATH = "/opt/spark/output/checkpoints"
 
 
@@ -60,12 +61,7 @@ event_schema = StructType([
 
 def main():
 
-    spark = (
-        SparkSession.builder
-        .appName("CyclingPerformanceStreaming")
-        .config("spark.sql.session.timeZone", "UTC")
-        .getOrCreate()
-    )
+    spark = create_spark("CyclingPerformanceStreaming")
 
     spark.sparkContext.setLogLevel("WARN")
 
@@ -208,18 +204,18 @@ def main():
     )
 
     # Save processed records in Parquet
-    parquet_query = (
+        # Save processed records in Delta Lake
+    delta_query = (
         processed_df
         .writeStream
-        .format("parquet")
+        .format("delta")
         .outputMode("append")
-        .option("path", OUTPUT_PATH)
         .option(
             "checkpointLocation",
-            f"{CHECKPOINT_PATH}/parquet"
+            f"{CHECKPOINT_PATH}/delta"
         )
         .trigger(processingTime="5 seconds")
-        .start()
+        .start(OUTPUT_PATH)
     )
 
     spark.streams.awaitAnyTermination()
